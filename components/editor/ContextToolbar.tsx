@@ -1,6 +1,7 @@
 "use client";
 
 import { useCanvasStore } from "@/store/canvas-store";
+import { fabric } from "fabric";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
@@ -15,10 +16,13 @@ import {
   AlignJustify,
   Type,
   Minus,
-  MoreHorizontal,
   Lock,
   Copy,
   Trash2,
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
+  RotateCw,
 } from "lucide-react";
 import {
   DropdownMenu,
@@ -48,7 +52,8 @@ const FONT_FAMILIES = [
 ];
 
 export default function ContextToolbar() {
-  const { selectedObjects, toolbarState, updateToolbarState, canvas, removeObject } = useCanvasStore();
+  const { selectedObjects, toolbarState, updateToolbarState, canvas, undo, redo, historyPast, historyFuture } =
+    useCanvasStore();
   
   const hasSelection = selectedObjects.length > 0;
   const isTextSelected = hasSelection && selectedObjects.some(obj => {
@@ -84,13 +89,125 @@ export default function ContextToolbar() {
   const handleLock = () => {
     if (canvas && selectedObjects.length > 0) {
       selectedObjects.forEach(({ fabricObject }) => {
-        fabricObject.set({
-          selectable: !fabricObject.selectable,
-          evented: !fabricObject.evented,
-        });
+        const obj: any = fabricObject as any;
+        const locked = !obj.locked;
+        obj.locked = locked;
+        if (locked) {
+          obj.set({
+            lockMovementX: true,
+            lockMovementY: true,
+            lockScalingX: true,
+            lockScalingY: true,
+            lockRotation: true,
+            hasControls: false,
+          });
+          if (obj.type === "textbox" || obj.type === "text" || obj.type === "i-text") {
+            obj.editable = false;
+          }
+        } else {
+          obj.set({
+            lockMovementX: false,
+            lockMovementY: false,
+            lockScalingX: false,
+            lockScalingY: false,
+            lockRotation: false,
+            hasControls: true,
+          });
+          if (obj.type === "textbox" || obj.type === "text" || obj.type === "i-text") {
+            obj.editable = true;
+          }
+        }
       });
       canvas.renderAll();
     }
+  };
+
+  const getZoomPercent = () => {
+    if (!canvas) return 100;
+    const z = canvas.getZoom?.() ?? 1;
+    return Math.round(z * 100);
+  };
+
+  const zoomTo = (nextZoom: number) => {
+    if (!canvas) return;
+    const z = Math.max(0.3, Math.min(nextZoom, 3));
+    const center = canvas.getCenter();
+    canvas.zoomToPoint(new fabric.Point(center.left, center.top), z);
+    canvas.requestRenderAll();
+  };
+
+  const handleZoomIn = () => {
+    if (!canvas) return;
+    const z = canvas.getZoom?.() ?? 1;
+    zoomTo(z * 1.1);
+  };
+
+  const handleZoomOut = () => {
+    if (!canvas) return;
+    const z = canvas.getZoom?.() ?? 1;
+    zoomTo(z / 1.1);
+  };
+
+  const handleZoomReset = () => zoomTo(1);
+
+  const applyListStyle = (mode: "none" | "bullet" | "circle" | "dash" | "numbered") => {
+    if (!canvas || selectedObjects.length === 0) return;
+    selectedObjects.forEach(({ fabricObject }) => {
+      const t = fabricObject as any;
+      const isText = t?.type === "textbox" || t?.type === "text" || t?.type === "i-text";
+      if (!isText) return;
+      const raw = String(t.text ?? "");
+      const lines = raw.split("\n");
+      
+      // Helpers to strip any existing list prefix
+      const stripPrefix = (line: string) =>
+        line
+          .replace(/^\s*•\s+/, "")
+          .replace(/^\s*○\s+/, "")
+          .replace(/^\s*-\s+/, "")
+          .replace(/^\s*\d+\.\s+/, "");
+
+      if (mode === "none") {
+        const next = lines
+          .map((line) => {
+            if (line.trim().length === 0) return line;
+            return stripPrefix(line);
+          })
+          .join("\n");
+        t.set("text", next);
+        t.dirty = true;
+        return;
+      }
+
+      const next = lines
+        .map((line) => {
+          if (line.trim().length === 0) return line;
+          const leading = line.match(/^\s*/)?.[0] ?? "";
+          const rest = stripPrefix(line.slice(leading.length));
+          if (mode === "bullet") return `${leading}• ${rest}`;
+          if (mode === "circle") return `${leading}○ ${rest}`;
+          if (mode === "dash") return `${leading}- ${rest}`;
+          // numbered
+          return `${leading}${rest}`; // placeholder, replaced below
+        })
+        .join("\n");
+
+      if (mode === "numbered") {
+        const numbered = lines
+          .map((line, idx) => {
+            if (line.trim().length === 0) return line;
+            const leading = line.match(/^\s*/)?.[0] ?? "";
+            const rest = stripPrefix(line.slice(leading.length));
+            return `${leading}${idx + 1}. ${rest}`;
+          })
+          .join("\n");
+        t.set("text", numbered);
+      } else {
+        t.set("text", next);
+      }
+      t.dirty = true;
+    });
+    canvas.requestRenderAll();
   };
   
   // Text toolbar - shown when text object is selected
@@ -261,6 +378,33 @@ export default function ContextToolbar() {
             <AlignJustify className="h-4 w-4" />
           </Button>
         </div>
+
+        {/* Bullets / Lists */}
+        <Separator orientation="vertical" className="h-6 bg-[#e5e5e5]" />
+        <div className="flex items-center">
+          <Button
+            variant="ghost"
+            className="h-8 px-2"
+            onClick={() => applyListStyle("bullet")}
+            title="Bulleted list"
+          >
+            •
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon" className="h-8 w-6 text-xs">
+                ▾
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-40 text-xs">
+              <DropdownMenuItem onClick={() => applyListStyle("bullet")}>Bullets •</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => applyListStyle("circle")}>Hollow bullets ○</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => applyListStyle("dash")}>Dashes -</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => applyListStyle("numbered")}>Numbered 1. 2. 3.</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => applyListStyle("none")}>Remove list</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
         
         {/* Line Height */}
         <Separator orientation="vertical" className="h-6 bg-[#e5e5e5]" />
@@ -294,6 +438,47 @@ export default function ContextToolbar() {
         </DropdownMenu>
         
         <div className="flex-1" />
+
+        {/* Zoom + history controls */}
+        <div className="flex items-center gap-1 text-xs text-[#6b7280]">
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8"
+            onClick={undo}
+            title="Undo (Ctrl/Cmd+Z)"
+            disabled={!historyPast?.length}
+          >
+            <RotateCcw className="h-4 w-4 text-[#6b7280]" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8"
+            onClick={redo}
+            title="Redo (Ctrl/Cmd+Y or Ctrl/Cmd+Shift+Z)"
+            disabled={!historyFuture?.length}
+          >
+            <RotateCw className="h-4 w-4 text-[#6b7280]" />
+          </Button>
+          <Button variant="ghost" size="icon" className="h-8 w-8" onClick={handleZoomOut} title="Zoom out">
+            <ZoomOut className="h-4 w-4 text-[#6b7280]" />
+          </Button>
+          <button
+            type="button"
+            className="px-2 h-8 rounded hover:bg-[#f9fafb] text-[#1a1a1a]"
+            onClick={handleZoomReset}
+            title="Reset zoom"
+          >
+            {getZoomPercent()}%
+          </button>
+          <Button variant="ghost" size="icon" className="h-8 w-8" onClick={handleZoomIn} title="Zoom in">
+            <ZoomIn className="h-4 w-4 text-[#6b7280]" />
+          </Button>
+          <span className="ml-1 text-[10px] text-[#9ca3af] hidden sm:inline">
+            {historyPast?.length ?? 0} undo · {historyFuture?.length ?? 0} redo
+          </span>
+        </div>
         
         {/* Action buttons */}
         <Button
@@ -335,6 +520,46 @@ export default function ContextToolbar() {
         <span className="font-medium text-[#1a1a1a]">{toolbarState.canvasWidth || 595} × {toolbarState.canvasHeight || 842}px</span>
         <span className="text-[#9ca3af]">•</span>
         <span>A4 Paper</span>
+      </div>
+      <div className="flex-1" />
+      <div className="flex items-center gap-1 text-xs text-[#6b7280]">
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-8 w-8"
+          onClick={undo}
+          title="Undo (Ctrl/Cmd+Z)"
+          disabled={!historyPast?.length}
+        >
+          <RotateCcw className="h-4 w-4 text-[#6b7280]" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-8 w-8"
+          onClick={redo}
+          title="Redo (Ctrl/Cmd+Y or Ctrl/Cmd+Shift+Z)"
+          disabled={!historyFuture?.length}
+        >
+          <RotateCw className="h-4 w-4 text-[#6b7280]" />
+        </Button>
+        <Button variant="ghost" size="icon" className="h-8 w-8" onClick={handleZoomOut} title="Zoom out">
+          <ZoomOut className="h-4 w-4 text-[#6b7280]" />
+        </Button>
+        <button
+          type="button"
+          className="px-2 h-8 rounded hover:bg-[#f9fafb] text-[#1a1a1a]"
+          onClick={handleZoomReset}
+          title="Reset zoom"
+        >
+          {getZoomPercent()}%
+        </button>
+        <Button variant="ghost" size="icon" className="h-8 w-8" onClick={handleZoomIn} title="Zoom in">
+          <ZoomIn className="h-4 w-4 text-[#6b7280]" />
+        </Button>
+        <span className="ml-1 text-[10px] text-[#9ca3af] hidden sm:inline">
+          {historyPast?.length ?? 0} undo · {historyFuture?.length ?? 0} redo
+        </span>
       </div>
     </div>
   );

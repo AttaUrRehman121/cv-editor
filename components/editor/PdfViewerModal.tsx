@@ -247,6 +247,115 @@ export default function PdfViewerModal({ pdf, isOpen, onClose }: PdfViewerModalP
     targetCanvas.renderAll();
   };
 
+  // New helper: embed PDF page as a background image with editable text overlay,
+  // using white rectangles to cover the original image text so there is no double text.
+  const embedPdfPageAsImageWithEditableText = async (
+    targetCanvas: fabric.Canvas,
+    arrayBuffer: ArrayBuffer,
+    pageNum: number
+  ) => {
+    // Render page to image
+    const dataUrl = await renderPdfPageToImage(arrayBuffer, pageNum, 1.0);
+
+    // Load image into Fabric
+    const pageImage: any = await new Promise((resolve) => {
+      fabric.Image.fromURL(dataUrl, (img: any) => {
+        resolve(img);
+      });
+    });
+
+    let pdfPageWidth = pageImage.width || 612;
+    let pdfPageHeight = pageImage.height || 792;
+
+    const canvasWidth = targetCanvas.getWidth();
+    const canvasHeight = targetCanvas.getHeight();
+
+    // Calculate scale to fit PDF page on canvas (with 5% margin)
+    const scaleX = (canvasWidth * 0.95) / pdfPageWidth;
+    const scaleY = (canvasHeight * 0.95) / pdfPageHeight;
+    const scale = Math.min(scaleX, scaleY);
+
+    // Calculate offset to center the content
+    const scaledWidth = pdfPageWidth * scale;
+    const scaledHeight = pdfPageHeight * scale;
+    const offsetX = (canvasWidth - scaledWidth) / 2;
+    const offsetY = (canvasHeight - scaledHeight) / 2;
+
+    pageImage.set({
+      left: offsetX,
+      top: offsetY,
+      scaleX: scale,
+      scaleY: scale,
+      selectable: false,
+      evented: false,
+      hoverCursor: "default",
+    });
+
+    targetCanvas.add(pageImage);
+    if (typeof targetCanvas.sendToBack === "function") {
+      targetCanvas.sendToBack(pageImage);
+    }
+
+    // Extract text and overlay editable textboxes
+    const textItems = await parsePdfPageToText(arrayBuffer, pageNum);
+    const mergedItems = mergeNearbyTextItems(textItems);
+    const textboxes = createFabricTextboxesFromMerged(mergedItems);
+
+    textboxes.forEach((textbox) => {
+      const scaledLeft = (textbox.left || 0) * scale + offsetX;
+      const scaledTop = (textbox.top || 0) * scale + offsetY;
+      const scaledWidth = (textbox.width || 200) * scale;
+      const scaledFontSize = (textbox.fontSize || 12) * scale;
+
+      // Position constraints
+      const constrainedLeft = Math.max(10, Math.min(scaledLeft, canvasWidth - scaledWidth - 10));
+      const constrainedTop = Math.max(10, Math.min(scaledTop, canvasHeight - 50));
+
+      const maxWidth = canvasWidth - constrainedLeft - 20;
+      const constrainedWidth = Math.min(scaledWidth, maxWidth);
+
+      // White rectangle to cover original image text
+      const paddingX = 2;
+      const paddingY = 1;
+      const rect = new fabric.Rect({
+        left: constrainedLeft - paddingX,
+        top: constrainedTop - paddingY,
+        width: constrainedWidth + paddingX * 2,
+        height: (textbox.fontSize || 12) * scale + paddingY * 2,
+        fill: "#ffffff",
+        selectable: false,
+        evented: false,
+      });
+
+      targetCanvas.add(rect);
+
+      textbox.set({
+        left: constrainedLeft,
+        top: constrainedTop,
+        width: constrainedWidth,
+        fontSize: scaledFontSize,
+        backgroundColor: "transparent",
+        textBackgroundColor: "",
+        selectable: true,
+        evented: true,
+        hasControls: true,
+        hasBorders: true,
+        lockMovementX: false,
+        lockMovementY: false,
+        lockScalingY: true,
+        lockScalingFlip: true,
+        borderColor: "#6366f1",
+        cornerStrokeColor: "#6366f1",
+        editable: true,
+        splitByGrapheme: true,
+      });
+
+      targetCanvas.add(textbox);
+    });
+
+    targetCanvas.renderAll();
+  };
+
   const addPageToCanvas = async (pageNum: number) => {
     if (!canvas) return;
 
@@ -254,7 +363,7 @@ export default function PdfViewerModal({ pdf, isOpen, onClose }: PdfViewerModalP
       // Re-read the file to get a fresh ArrayBuffer
       const arrayBuffer = await pdf.file.arrayBuffer();
       
-      await processPdfPageToCanvas(canvas, arrayBuffer, pageNum);
+      await embedPdfPageAsImageWithEditableText(canvas, arrayBuffer, pageNum);
       
       onClose();
     } catch (error) {

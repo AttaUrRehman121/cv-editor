@@ -8,12 +8,12 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Home, Share2, Download } from "lucide-react";
+import { Home, Share2, Download, RotateCcw, RotateCw } from "lucide-react";
 import { useCanvasStore } from "@/store/canvas-store";
 
 export default function Header() {
   const [title, setTitle] = useState("Untitled Design");
-  const { canvas } = useCanvasStore();
+  const { canvas, undo, redo } = useCanvasStore();
 
   const handleDownloadPDF = () => {
     if (!canvas) return;
@@ -92,8 +92,26 @@ export default function Header() {
         />
       </div>
 
-      {/* Right: Share & Download */}
+      {/* Right: Undo/Redo + Share & Download */}
       <div className="flex items-center gap-2">
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-9 w-9 text-white hover:bg-white/20"
+          onClick={undo}
+          title="Undo (Ctrl/Cmd+Z)"
+        >
+          <RotateCcw className="h-4 w-4" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-9 w-9 text-white hover:bg-white/20"
+          onClick={redo}
+          title="Redo (Ctrl/Cmd+Y or Ctrl/Cmd+Shift+Z)"
+        >
+          <RotateCw className="h-4 w-4" />
+        </Button>
         <Button
           variant="ghost"
           size="sm"

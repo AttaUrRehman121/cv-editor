@@ -16,6 +16,9 @@ import {
 export default function ContextMenu() {
   const { selectedObjects, canvas } = useCanvasStore();
   const [position, setPosition] = useState({ left: 0, top: 0, visible: false });
+  const [activeAction, setActiveAction] = useState<
+    "edit" | "comment" | "lock" | "duplicate" | "delete" | "more" | null
+  >(null);
   
   useEffect(() => {
     if (selectedObjects.length === 0 || !canvas) {
@@ -91,12 +94,37 @@ export default function ContextMenu() {
   const handleLock = () => {
     if (canvas && selectedObjects.length > 0) {
       selectedObjects.forEach(({ fabricObject }) => {
-        fabricObject.set({
-          selectable: !fabricObject.selectable,
-          evented: !fabricObject.evented,
-        });
+        const obj: any = fabricObject as any;
+        const locked = !obj.locked;
+        obj.locked = locked;
+        if (locked) {
+          obj.set({
+            lockMovementX: true,
+            lockMovementY: true,
+            lockScalingX: true,
+            lockScalingY: true,
+            lockRotation: true,
+            hasControls: false,
+          });
+          if (obj.type === "textbox" || obj.type === "text" || obj.type === "i-text") {
+            obj.editable = false;
+          }
+        } else {
+          obj.set({
+            lockMovementX: false,
+            lockMovementY: false,
+            lockScalingX: false,
+            lockScalingY: false,
+            lockRotation: false,
+            hasControls: true,
+          });
+          if (obj.type === "textbox" || obj.type === "text" || obj.type === "i-text") {
+            obj.editable = true;
+          }
+        }
       });
       canvas.renderAll();
+      setActiveAction("lock");
     }
   };
 
@@ -115,8 +143,38 @@ export default function ContextMenu() {
     }
   };
 
+  const handleEdit = () => {
+    if (!canvas || selectedObjects.length === 0) return;
+    const target = selectedObjects[0].fabricObject as any;
+    if (target && (target.type === "textbox" || target.type === "text" || target.type === "i-text")) {
+      canvas.setActiveObject(target);
+      if (typeof target.enterEditing === "function") {
+        target.enterEditing();
+        if (typeof target.selectAll === "function") {
+          target.selectAll();
+        }
+      }
+      canvas.requestRenderAll();
+      setActiveAction("edit");
+    }
+  };
+
+  const handleComment = () => {
+    if (!canvas || selectedObjects.length === 0) return;
+    const target = selectedObjects[0].fabricObject as any;
+    const current = target?.comment || "";
+    const next = window.prompt("Add a comment for this element:", current);
+    if (next === null) return;
+    target.comment = next.trim();
+    canvas.requestRenderAll();
+    setActiveAction(next.trim() ? "comment" : null);
+  };
+
   const selectedObj = selectedObjects[0]?.fabricObject;
   if (!selectedObj) return null;
+
+  const isLocked = !!(selectedObj as any).locked;
+  const hasComment = !!(selectedObj as any).comment;
 
   return (
     <div
@@ -130,8 +188,9 @@ export default function ContextMenu() {
       <Button
         variant="ghost"
         size="icon"
-        className="h-8 w-8"
+        className={`h-8 w-8 ${activeAction === "edit" ? "bg-[#eef2ff]" : ""}`}
         title="Edit"
+        onClick={handleEdit}
       >
         <Edit className="h-4 w-4 text-[#6b7280]" />
       </Button>
@@ -151,8 +210,9 @@ export default function ContextMenu() {
       <Button
         variant="ghost"
         size="icon"
-        className="h-8 w-8"
+        className={`h-8 w-8 ${hasComment || activeAction === "comment" ? "bg-[#eef2ff]" : ""}`}
         title="Comment"
+        onClick={handleComment}
       >
         <MessageSquare className="h-4 w-4 text-[#6b7280]" />
       </Button>
@@ -160,7 +220,7 @@ export default function ContextMenu() {
       <Button
         variant="ghost"
         size="icon"
-        className="h-8 w-8"
+        className={`h-8 w-8 ${isLocked || activeAction === "lock" ? "bg-[#eef2ff]" : ""}`}
         onClick={handleLock}
         title="Lock"
       >
@@ -170,7 +230,7 @@ export default function ContextMenu() {
       <Button
         variant="ghost"
         size="icon"
-        className="h-8 w-8"
+        className={`h-8 w-8 ${activeAction === "duplicate" ? "bg-[#eef2ff]" : ""}`}
         onClick={handleDuplicate}
         title="Duplicate"
       >

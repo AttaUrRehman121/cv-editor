@@ -12,7 +12,7 @@ export default function CanvasComponent() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [isLoading, setIsLoading] = useState(false);
   const isSwitchingPageRef = useRef(false);
-  const { canvas, setCanvas, setSelectedObjects, addObject, currentPageId, pages, setCurrentPage } = useCanvasStore();
+  const { canvas, setCanvas, setSelectedObjects, addObject, currentPageId, pages, setCurrentPage, pushHistory, undo, redo } = useCanvasStore();
 
   // Helper function to check if canvas is valid
   const isCanvasValid = (canvasInstance: fabric.Canvas | null): boolean => {
@@ -126,6 +126,7 @@ export default function CanvasComponent() {
     const constrainObjectBounds = (e: fabric.IEvent) => {
       const obj = e.target as fabric.Object;
       if (!obj) return;
+      if ((obj as any).locked) return;
 
       const canvasWidth = fabricCanvas.getWidth();
       const canvasHeight = fabricCanvas.getHeight();
@@ -162,6 +163,7 @@ export default function CanvasComponent() {
     const constrainTextObject = (e: fabric.IEvent) => {
       const obj = e.target;
       if (!(obj instanceof fabric.Textbox || obj instanceof fabric.Text)) return;
+      if ((obj as any).locked) return;
 
       const canvasWidth = fabricCanvas.getWidth();
       const canvasHeight = fabricCanvas.getHeight();
@@ -218,6 +220,8 @@ export default function CanvasComponent() {
           if (!fabricCanvas.getElement() || (fabricCanvas as any).isDisposed) {
             return;
           }
+          // Push to history before saving state
+          pushHistory(fabricCanvas);
           const json = fabricCanvas.toJSON();
           const state = useCanvasStore.getState();
           const updatedPages = state.pages.map((page) =>
@@ -236,6 +240,66 @@ export default function CanvasComponent() {
     fabricCanvas.on("object:added", savePageState);
     fabricCanvas.on("object:removed", savePageState);
     fabricCanvas.on("object:modified", savePageState);
+
+    // Initial history snapshot
+    pushHistory(fabricCanvas);
+
+    // Text changed (for auto-bullet on Enter)
+    const handleTextChanged = (opt: fabric.IEvent<KeyboardEvent>) => {
+      const target = opt.target;
+      const evt = opt.e as KeyboardEvent | undefined;
+      if (!target || !(target instanceof fabric.Textbox) || !evt || evt.key !== "Enter") return;
+
+      // Prevent double-processing when we programmatically set text
+      if ((target as any).__suppressAutoBullet) return;
+
+      const selectionStart = (target as any).selectionStart ?? (target.text?.length ?? 0);
+      const text = target.text || "";
+
+      // Get previous line text to replicate prefix
+      const before = text.slice(0, selectionStart);
+      const lineStart = before.lastIndexOf("\n") + 1;
+      const prevLine = before.slice(lineStart);
+
+      const prefixMatch = prevLine.match(/^\s*(• |○ |- |\d+\. )/);
+      if (!prefixMatch) return;
+
+      let prefix = prefixMatch[0];
+      // Increment numbering if it's a numbered list
+      const numMatch = prefix.match(/\d+/);
+      if (numMatch) {
+        const nextNum = Number(numMatch[0]) + 1;
+        prefix = prefix.replace(/\d+/, String(nextNum));
+      }
+      const newText = text.slice(0, selectionStart) + prefix + text.slice(selectionStart);
+
+      (target as any).__suppressAutoBullet = true;
+      target.set("text", newText);
+      (target as any).selectionStart = (target as any).selectionEnd = selectionStart + prefix.length;
+      (target as any).__suppressAutoBullet = false;
+      fabricCanvas.requestRenderAll();
+    };
+    fabricCanvas.on("text:changed", handleTextChanged);
+
+    // Zoom with Ctrl/Cmd + mouse wheel
+    const handleMouseWheel = (opt: fabric.IEvent<WheelEvent>) => {
+      const evt = opt.e;
+      if (!evt) return;
+      if (!(evt.ctrlKey || evt.metaKey)) return;
+
+      evt.preventDefault();
+      evt.stopPropagation();
+
+      const currentZoom = fabricCanvas.getZoom() || 1;
+      const zoomFactor = Math.pow(0.999, evt.deltaY);
+      let nextZoom = currentZoom * zoomFactor;
+      nextZoom = Math.max(0.3, Math.min(nextZoom, 3));
+
+      const point = new fabric.Point(evt.offsetX, evt.offsetY);
+      fabricCanvas.zoomToPoint(point, nextZoom);
+      fabricCanvas.requestRenderAll();
+    };
+    fabricCanvas.on("mouse:wheel", handleMouseWheel);
     
     // Cleanup
     return () => {
@@ -245,11 +309,92 @@ export default function CanvasComponent() {
       fabricCanvas.off("object:modified", handleObjectModified);
       fabricCanvas.off("object:added", savePageState);
       fabricCanvas.off("object:removed", savePageState);
+      fabricCanvas.off("mouse:wheel", handleMouseWheel);
+      fabricCanvas.off("text:changed", handleTextChanged);
       savePageState(); // Save before cleanup
       fabricCanvas.dispose();
       setCanvas(null);
     };
-  }, [setCanvas, setSelectedObjects, currentPageId]);
+  }, [setCanvas, setSelectedObjects, currentPageId, pushHistory]);
+
+  // Keyboard shortcuts for undo/redo and arrow-key nudging
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const targetEl = e.target as HTMLElement | null;
+      if (
+        targetEl &&
+        (targetEl.tagName === "INPUT" ||
+          targetEl.tagName === "TEXTAREA" ||
+          targetEl.isContentEditable)
+      ) {
+        // Don't hijack keys while typing in inputs
+        return;
+      }
+
+      const isMeta = e.metaKey || e.ctrlKey;
+
+      // Undo / Redo
+      if (isMeta && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) {
+          redo();
+        } else {
+          undo();
+        }
+        return;
+      }
+      if (isMeta && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        redo();
+        return;
+      }
+
+      // Arrow-key movement (no Ctrl/Cmd so it doesn't conflict with browser shortcuts)
+      if (!canvas || !isCanvasValid(canvas)) return;
+      if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+
+      // If active text object is in editing mode, let Fabric handle arrows inside text
+      const active = canvas.getActiveObject() as any;
+      if (active && (active.isEditing || active.isEditingText)) return;
+
+      const step = e.shiftKey ? 10 : 1;
+      const activeObjects = canvas.getActiveObjects();
+      if (!activeObjects.length) return;
+
+      e.preventDefault();
+
+      const canvasWidth = canvas.getWidth();
+      const canvasHeight = canvas.getHeight();
+
+      activeObjects.forEach((obj) => {
+        if ((obj as any).locked) return;
+        let left = obj.left || 0;
+        let top = obj.top || 0;
+
+        if (e.key === "ArrowLeft") left -= step;
+        if (e.key === "ArrowRight") left += step;
+        if (e.key === "ArrowUp") top -= step;
+        if (e.key === "ArrowDown") top += step;
+
+        const objWidth = obj.getScaledWidth() || 0;
+        const objHeight = obj.getScaledHeight() || 0;
+        const maxLeft = canvasWidth - objWidth;
+        const maxTop = canvasHeight - objHeight;
+
+        obj.set({
+          left: Math.max(0, Math.min(left, maxLeft)),
+          top: Math.max(0, Math.min(top, maxTop)),
+        });
+        obj.setCoords();
+      });
+
+      canvas.requestRenderAll();
+      pushHistory(canvas);
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [undo, redo, canvas, pushHistory]);
   
   // Handle page switching - load page content
   useEffect(() => {

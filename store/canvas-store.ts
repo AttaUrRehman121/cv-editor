@@ -12,6 +12,9 @@ export interface CanvasPage {
 interface CanvasStore {
   // Canvas instance (current page)
   canvas: fabric.Canvas | null;
+  historyPast: any[];
+  historyFuture: any[];
+  lastSnapshot?: string;
   
   // Pages management
   pages: CanvasPage[];
@@ -40,6 +43,9 @@ interface CanvasStore {
   setCurrentPage: (pageId: string) => void;
   deletePage: (pageId: string) => void;
   renamePage: (pageId: string, name: string) => void;
+  pushHistory: (canvas: fabric.Canvas) => void;
+  undo: () => void;
+  redo: () => void;
   
   // Apply toolbar state to selected objects
   applyToolbarStateToSelection: () => void;
@@ -57,6 +63,9 @@ export const useCanvasStore = create<CanvasStore>((set, get) => {
 
   return {
     canvas: null,
+    historyPast: [],
+    historyFuture: [],
+    lastSnapshot: undefined,
     pages: [initialPage],
     currentPageId: initialPageId,
     selectedObjects: [],
@@ -222,6 +231,69 @@ export const useCanvasStore = create<CanvasStore>((set, get) => {
       set({ toolbarState: { ...get().toolbarState, ...newState } });
     }
   },
+
+    pushHistory: (canvasInstance) => {
+      try {
+        if (!canvasInstance || !(canvasInstance as any).toJSON) return;
+        const snapshot = canvasInstance.toJSON();
+        const snapshotStr = JSON.stringify(snapshot);
+        const state = get();
+        if (state.lastSnapshot === snapshotStr) return;
+
+        const nextPast = [...state.historyPast, snapshot];
+        if (nextPast.length > 50) nextPast.shift();
+
+        set({
+          historyPast: nextPast,
+          historyFuture: [],
+          lastSnapshot: snapshotStr,
+        });
+      } catch (error) {
+        console.warn("Failed to push history:", error);
+      }
+    },
+
+    undo: () => {
+      const state = get();
+      const canvas = state.canvas;
+      if (!canvas || state.historyPast.length === 0) return;
+
+      const current = canvas.toJSON();
+      const previous = state.historyPast[state.historyPast.length - 1];
+      const nextPast = state.historyPast.slice(0, -1);
+      const nextFuture = [...state.historyFuture, current];
+
+      canvas.loadFromJSON(previous, () => {
+        canvas.renderAll();
+      });
+
+      set({
+        historyPast: nextPast,
+        historyFuture: nextFuture,
+        lastSnapshot: JSON.stringify(previous),
+      });
+    },
+
+    redo: () => {
+      const state = get();
+      const canvas = state.canvas;
+      if (!canvas || state.historyFuture.length === 0) return;
+
+      const current = canvas.toJSON();
+      const next = state.historyFuture[state.historyFuture.length - 1];
+      const nextFuture = state.historyFuture.slice(0, -1);
+      const nextPast = [...state.historyPast, current];
+
+      canvas.loadFromJSON(next, () => {
+        canvas.renderAll();
+      });
+
+      set({
+        historyPast: nextPast,
+        historyFuture: nextFuture,
+        lastSnapshot: JSON.stringify(next),
+      });
+    },
   
   updateToolbarState: (state) => {
     set({ toolbarState: { ...get().toolbarState, ...state } });
